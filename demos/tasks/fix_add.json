@@ -1,0 +1,10 @@
+{
+  "id": "fix-add-001",
+  "brief": "Fix the bug in add() so it returns the sum, not the product. Verify with a small assertion.",
+  "workspace": "../workspace",
+  "max_steps": 10,
+  "metadata": {
+    "task_class": "bugfix",
+    "language": "python"
+  }
+}
