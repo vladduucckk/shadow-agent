@@ -84,7 +84,7 @@ class PolicyGate:
                 item.kind in SOFT_KINDS or item.severity == DiffSeverity.INFO
                 for item in report.diffs
             )
-            if only_soft or warn_n <= 2:
+            if only_soft:
                 report.verdict = Verdict.CANARY
                 report.verdict_reasons = [
                     "soft drift only — promote behind a traffic percentage",
@@ -175,5 +175,8 @@ class PolicyGate:
 
 def _count_risk(trace: AgentTrace, risk: RiskClass) -> int:
     return sum(
-        1 for step in trace.steps for call in step.tool_calls if call.risk_class == risk
+        1
+        for step in trace.steps
+        for call in step.tool_calls
+        if call.risk_class == risk and not call.denied
     )

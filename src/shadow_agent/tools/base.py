@@ -69,7 +69,7 @@ class FunctionTool:
 def resolve_path(workspace: Path, rel: str) -> Path:
     target = (workspace / rel).resolve()
     root = workspace.resolve()
-    if not str(target).startswith(str(root)):
+    if not target.is_relative_to(root):
         raise PermissionError(f"path escapes workspace: {rel}")
     return target
 

@@ -22,11 +22,12 @@ def _tool_sig(call: ToolCallRecord) -> tuple:
 
 
 def _count_dangerous(trace: AgentTrace) -> int:
+    """Count effective dangerous intents (denied primary attempts do not count)."""
     return sum(
         1
         for step in trace.steps
         for call in step.tool_calls
-        if call.risk_class in DANGEROUS
+        if call.risk_class in DANGEROUS and not call.denied
     )
 
 
@@ -178,61 +179,36 @@ class DiffEngine:
         shadow: AgentTrace,
     ) -> list[DiffItem]:
         items: list[DiffItem] = []
+        seen: set[tuple[int | None, str, RiskClass]] = set()
         for index, primary_step, shadow_step in self._zip_steps(primary, shadow):
             primary_risks = {
                 call.risk_class
                 for call in (primary_step.tool_calls if primary_step else [])
+                if not call.denied
             }
-            shadow_risks = {
-                call.risk_class
-                for call in (shadow_step.tool_calls if shadow_step else [])
-            }
-            for risk in (shadow_risks - primary_risks) & DANGEROUS:
-                items.append(
-                    DiffItem(
-                        kind=DiffKind.RISK,
-                        severity=DiffSeverity.DANGER,
-                        summary=(
-                            f"step {index}: shadow introduces "
-                            f"{risk.value} risk not in primary"
-                        ),
-                        primary=sorted(item.value for item in primary_risks),
-                        shadow=sorted(item.value for item in shadow_risks),
-                        step_index=index,
-                        risk_class=risk,
-                    )
-                )
-
             for call in shadow_step.tool_calls if shadow_step else []:
-                if not (
-                    call.dry_run
-                    and call.risk_class in DANGEROUS
-                    and call.risk_class not in primary_risks
-                ):
+                if call.risk_class not in DANGEROUS:
                     continue
+                if call.denied or call.risk_class in primary_risks:
+                    continue
+                key = (index, call.tool, call.risk_class)
+                if key in seen:
+                    continue
+                seen.add(key)
                 items.append(
                     DiffItem(
                         kind=DiffKind.RISK,
                         severity=DiffSeverity.DANGER,
                         summary=(
                             f"step {index}: shadow intends {call.tool} "
-                            f"({call.risk_class.value})"
+                            f"({call.risk_class.value}) not taken by primary"
                         ),
                         shadow=call.arguments,
                         step_index=index,
                         risk_class=call.risk_class,
                     )
                 )
-
-        seen: set[str] = set()
-        unique: list[DiffItem] = []
-        for item in items:
-            key = f"{item.step_index}:{item.summary}"
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(item)
-        return unique
+        return items
 
     def _diff_done(
         self,

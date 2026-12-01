@@ -24,14 +24,16 @@ pip install -e ".[dev]"
 ## Quick start
 
 ```bash
-# Risky shadow should BLOCK under policy
+# Risky shadow should BLOCK under policy (exit 2)
 shadow run \
   --primary presets/coding_v1_safe.yaml \
   --shadow presets/coding_v2_risky.yaml \
   --input demos/tasks/fix_add.json \
   --policy presets/policy.yaml \
-  --out shadow-out/risky \
-  --no-fail-on-block
+  --out shadow-out/risky
+
+# Same run, keep exit 0 for local inspection
+shadow run ... --no-fail-on-block
 
 # Aligned shadow should PROMOTE / CANARY
 shadow run \

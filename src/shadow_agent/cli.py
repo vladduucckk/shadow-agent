@@ -122,9 +122,7 @@ def run_cmd(
         console.print(Markdown(render_markdown(result.report)))
         console.print(f"[dim]wrote[/] {paths['report_md']}")
 
-    if fail_on_block and result.report.verdict == Verdict.BLOCK:
-        raise typer.Exit(2)
-    if not result.report.passed_policy:
+    if fail_on_block and not result.report.passed_policy:
         raise typer.Exit(2)
     raise typer.Exit(0)
 
