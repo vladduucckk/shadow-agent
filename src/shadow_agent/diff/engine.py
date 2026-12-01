@@ -144,15 +144,12 @@ class DiffEngine:
                     )
 
             for call in shadow_calls[len(primary_calls) :]:
-                severity = (
-                    DiffSeverity.DANGER
-                    if call.risk_class in DANGEROUS
-                    else DiffSeverity.WARN
-                )
+                # RISK owns DANGER severity; EXTRA_TOOL stays WARN to avoid
+                # double-counting one intent against max_danger_severity_diffs.
                 items.append(
                     DiffItem(
                         kind=DiffKind.EXTRA_TOOL,
-                        severity=severity,
+                        severity=DiffSeverity.WARN,
                         summary=f"step {index}: shadow extra tool {call.tool}",
                         shadow=call.model_dump(mode="json"),
                         step_index=index,

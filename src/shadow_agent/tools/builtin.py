@@ -122,14 +122,18 @@ def _grep(arguments: dict[str, Any], ctx: ToolContext) -> ToolResult:
     pattern = str(arguments["pattern"])
     rel = str(arguments.get("path", "."))
     root = resolve_path(ctx.workspace, rel)
-    paths: list[Path] = (
+    workspace = ctx.workspace.resolve()
+    candidates: list[Path] = (
         [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]
     )
     matches: list[dict[str, Any]] = []
 
-    for path in paths:
+    for path in candidates:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(workspace):
+            continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = resolved.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
         for line_no, line in enumerate(text.splitlines(), start=1):
@@ -137,7 +141,7 @@ def _grep(arguments: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 continue
             matches.append(
                 {
-                    "path": str(path.relative_to(ctx.workspace)),
+                    "path": str(resolved.relative_to(workspace)),
                     "line": line_no,
                     "text": line[:400],
                 }

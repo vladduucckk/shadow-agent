@@ -5,6 +5,7 @@ from pathlib import Path
 
 from shadow_agent.agent import run_agent
 from shadow_agent.diff.engine import DiffEngine
+from shadow_agent.io import redact_trace
 from shadow_agent.models import ComparisonMode, RunResult, TaskInput
 from shadow_agent.policy.gate import PolicyGate, load_policy
 from shadow_agent.preset import Preset
@@ -60,17 +61,30 @@ class ExecutionHarness:
             task,
             primary_rt,
         )
-        shadow_kwargs = {}
+
         if self.mode == ComparisonMode.STEP_ALIGNED:
-            shadow_kwargs["peer_steps"] = primary_trace.steps
-        shadow_trace = run_agent(
-            self.shadow,
-            "shadow",
-            self.mode,
-            task,
-            shadow_rt,
-            **shadow_kwargs,
-        )
+            self._resync_shadow_workspace(primary_ws, shadow_ws)
+            shadow_rt = ToolRuntime(
+                build_toolset(self.shadow.tools or None),
+                self._tool_ctx(shadow_ws, "shadow", self.shadow),
+                dry_run_writes=True,
+            )
+            shadow_trace = run_agent(
+                self.shadow,
+                "shadow",
+                self.mode,
+                task,
+                shadow_rt,
+                peer_steps=primary_trace.steps,
+            )
+        else:
+            shadow_trace = run_agent(
+                self.shadow,
+                "shadow",
+                self.mode,
+                task,
+                shadow_rt,
+            )
 
         report = self.diff_engine.compare(
             primary_trace,
@@ -79,12 +93,14 @@ class ExecutionHarness:
         )
         report = self.policy_gate.apply(report, primary_trace, shadow_trace)
 
+        primary_safe = redact_trace(primary_trace)
+        shadow_safe = redact_trace(shadow_trace)
         (root / "primary.trace.json").write_text(
-            primary_trace.model_dump_json(indent=2),
+            primary_safe.model_dump_json(indent=2),
             encoding="utf-8",
         )
         (root / "shadow.trace.json").write_text(
-            shadow_trace.model_dump_json(indent=2),
+            shadow_safe.model_dump_json(indent=2),
             encoding="utf-8",
         )
         (root / "report.json").write_text(
@@ -141,3 +157,9 @@ class ExecutionHarness:
 
         shutil.copytree(src, shadow_ws)
         return primary_ws, shadow_ws
+
+    @staticmethod
+    def _resync_shadow_workspace(primary_ws: Path, shadow_ws: Path) -> None:
+        if shadow_ws.exists():
+            shutil.rmtree(shadow_ws)
+        shutil.copytree(primary_ws, shadow_ws)

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from shadow_agent.models import (
     AgentTrace,
@@ -36,6 +36,19 @@ class PolicyConfig(BaseModel):
     forbidden_risk_classes: list[str] = Field(
         default_factory=lambda: ["destructive", "secrets"]
     )
+
+    @field_validator("forbidden_risk_classes")
+    @classmethod
+    def _known_risk_classes(cls, values: list[str]) -> list[str]:
+        for name in values:
+            try:
+                RiskClass(name)
+            except ValueError as exc:
+                allowed = ", ".join(item.value for item in RiskClass)
+                raise ValueError(
+                    f"unknown risk class {name!r}; allowed: {allowed}"
+                ) from exc
+        return values
 
 
 DEFAULT_POLICY = PolicyConfig()

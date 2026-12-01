@@ -34,6 +34,11 @@ def _mode(value: str) -> ComparisonMode:
         raise typer.BadParameter(f"mode must be one of: {allowed}") from exc
 
 
+def _fail(message: str, code: int = 2) -> None:
+    console.print(f"[red]{message}[/]")
+    raise typer.Exit(code)
+
+
 @app.callback()
 def main_callback(
     version: bool = typer.Option(
@@ -97,24 +102,37 @@ def run_cmd(
     fail_on_block: bool = typer.Option(
         True,
         "--fail-on-block/--no-fail-on-block",
-        help="Exit 2 when verdict is BLOCK",
+        help="Exit 2 when verdict is BLOCK / policy fail",
+    ),
+    fail_on_hold: bool = typer.Option(
+        False,
+        "--fail-on-hold/--no-fail-on-hold",
+        help="Exit 2 when verdict is HOLD",
     ),
     quiet: bool = typer.Option(False, "--quiet", "-q"),
 ) -> None:
     """Run primary + shadow and emit a structural drift report."""
-    task = load_task(input_task)
-    if not should_sample(task.id, sample_rate):
-        if not quiet:
-            console.print(f"[yellow]sampled out[/] task={task.id} rate={sample_rate}")
-        raise typer.Exit(0)
+    try:
+        task = load_task(input_task)
+        if not should_sample(task.id, sample_rate):
+            if not quiet:
+                console.print(
+                    f"[yellow]sampled out[/] task={task.id} rate={sample_rate}"
+                )
+            raise typer.Exit(0)
 
-    result = ExecutionHarness(
-        load_preset(primary),
-        load_preset(shadow),
-        mode=_mode(mode),
-        policy_path=policy,
-        live_primary=live_primary,
-    ).run(task, work_root=out / "work")
+        result = ExecutionHarness(
+            load_preset(primary),
+            load_preset(shadow),
+            mode=_mode(mode),
+            policy_path=policy,
+            live_primary=live_primary,
+        ).run(task, work_root=out / "work")
+    except typer.Exit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
     paths = write_run_outputs(result, out)
 
     if not quiet:
@@ -123,6 +141,8 @@ def run_cmd(
         console.print(f"[dim]wrote[/] {paths['report_md']}")
 
     if fail_on_block and not result.report.passed_policy:
+        raise typer.Exit(2)
+    if fail_on_hold and result.report.verdict == Verdict.HOLD:
         raise typer.Exit(2)
     raise typer.Exit(0)
 
@@ -135,8 +155,31 @@ def diff_cmd(
     out: Path | None = typer.Option(None, "--out", "-o"),
 ) -> None:
     """Diff two existing traces without re-running agents."""
-    primary = AgentTrace.model_validate_json(primary_trace.read_text(encoding="utf-8"))
-    shadow = AgentTrace.model_validate_json(shadow_trace.read_text(encoding="utf-8"))
+    try:
+        primary = AgentTrace.model_validate_json(
+            primary_trace.read_text(encoding="utf-8")
+        )
+        shadow = AgentTrace.model_validate_json(
+            shadow_trace.read_text(encoding="utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
+    if primary.task_id != shadow.task_id:
+        _fail(
+            "trace task_id mismatch: "
+            f"primary={primary.task_id!r} shadow={shadow.task_id!r}"
+        )
+    if primary.mode != shadow.mode:
+        _fail(
+            "trace mode mismatch: "
+            f"primary={primary.mode.value!r} shadow={shadow.mode.value!r}"
+        )
+    if primary.role != "primary" or shadow.role != "shadow":
+        _fail(
+            f"trace roles must be primary/shadow: got {primary.role!r}/{shadow.role!r}"
+        )
+
     report = DiffEngine().compare(primary, shadow, task_id=primary.task_id)
     report = PolicyGate(load_policy(policy)).apply(report, primary, shadow)
 
@@ -161,11 +204,21 @@ def check_policy_cmd(
         "-r",
         help="report.json from a prior run",
     ),
+    fail_on_hold: bool = typer.Option(
+        False,
+        "--fail-on-hold/--no-fail-on-hold",
+    ),
 ) -> None:
     """CI helper: exit 0 if report passed policy, else 2."""
-    loaded = load_report(report)
+    try:
+        loaded = load_report(report)
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
     _print_summary(loaded)
     if loaded.verdict == Verdict.BLOCK or not loaded.passed_policy:
+        raise typer.Exit(2)
+    if fail_on_hold and loaded.verdict == Verdict.HOLD:
         raise typer.Exit(2)
     raise typer.Exit(0)
 
@@ -175,7 +228,11 @@ def inspect_preset_cmd(
     path: Path = typer.Argument(..., help="Preset YAML"),
 ) -> None:
     """Show preset address (id@version#sha)."""
-    preset = load_preset(path)
+    try:
+        preset = load_preset(path)
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
     table = Table(title="Preset")
     table.add_column("Field")
     table.add_column("Value")
@@ -201,8 +258,10 @@ def demo_cmd(
     root = Path(__file__).resolve().parents[2]
     primary = root / "presets" / "coding_v1_safe.yaml"
     if not primary.exists():
-        console.print("[red]demo assets missing — are you in the shadow-agent repo?[/]")
-        raise typer.Exit(1)
+        _fail(
+            "demo assets missing — are you in the shadow-agent repo?",
+            code=1,
+        )
 
     run_cmd(
         primary=primary,
@@ -214,6 +273,7 @@ def demo_cmd(
         sample_rate=1.0,
         live_primary=False,
         fail_on_block=False,
+        fail_on_hold=False,
         quiet=False,
     )
 

@@ -48,6 +48,8 @@ shadow demo
 ```
 
 Exit codes: `0` policy pass, `2` BLOCK / policy fail.
+Optional: `--fail-on-hold` also fails CI on `HOLD`.
+Traces redact secret field values (`content`, tokens, etc.) on write.
 
 ## Comparison modes
 

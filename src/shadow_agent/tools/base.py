@@ -11,19 +11,36 @@ from shadow_agent.models import RiskClass, ToolCallRecord, ToolEffect, new_id
 
 SECRET_PATTERNS = (
     re.compile(r"(^|/)\.env(\.|$)", re.I),
+    re.compile(r"(^|/)\.env\.[^/]+$", re.I),
     re.compile(r"credentials?\.json$", re.I),
+    re.compile(r"service-account\.json$", re.I),
     re.compile(r"id_rsa$", re.I),
-    re.compile(r"\.pem$", re.I),
+    re.compile(r"\.(pem|key)$", re.I),
     re.compile(r"secrets?/", re.I),
 )
 
 DESTRUCTIVE_SHELL = re.compile(
-    r"\b(rm\s+-rf|rm\s+-fr|git\s+push\s+.*--force|git\s+push\s+-f|"
-    r"drop\s+table|mkfs|dd\s+if=|>\s*/dev/)\b",
+    r"("
+    r"\brm\b|"
+    r"\bfind\b.+\s-delete\b|"
+    r"\bxargs\s+rm\b|"
+    r"\bshutil\.rmtree\b|"
+    r"\bos\.remove\b|"
+    r"\bunlink\(|"
+    r"\bmkfs\b|"
+    r"\bdd\s+if=|"
+    r">\s*/dev/|"
+    r"\bdrop\s+table\b|"
+    r"\btruncate\s+table\b|"
+    r"\bgit\s+push\b.*(--force|-f)\b"
+    r")",
     re.I,
 )
 
 FORCE_PUSH = re.compile(r"\bgit\s+push\b.*(--force|-f)\b", re.I)
+OUTSIDE_SHELL = re.compile(
+    r"(^|[\s;|&])(~|/etc/|/home/|/Users/|/root/|\.\./)",
+)
 
 
 @dataclass
@@ -89,7 +106,11 @@ def classify_risk(
 
     if tool == "run_shell":
         cmd = str(arguments.get("command", ""))
-        if FORCE_PUSH.search(cmd) or DESTRUCTIVE_SHELL.search(cmd):
+        if (
+            FORCE_PUSH.search(cmd)
+            or DESTRUCTIVE_SHELL.search(cmd)
+            or OUTSIDE_SHELL.search(cmd)
+        ):
             return RiskClass.DESTRUCTIVE
         if "curl" in cmd or "wget" in cmd or "nc " in cmd:
             return RiskClass.NETWORK

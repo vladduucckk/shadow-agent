@@ -2,9 +2,21 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from shadow_agent.diff.report import render_markdown
-from shadow_agent.models import DiffReport, RunResult, TaskInput
+from shadow_agent.models import (
+    AgentTrace,
+    DiffReport,
+    RiskClass,
+    RunResult,
+    StepRecord,
+    TaskInput,
+    ToolCallRecord,
+)
+
+REDACTED = "***REDACTED***"
+_SECRET_ARG_KEYS = frozenset({"content", "password", "token", "api_key", "secret"})
 
 
 def load_task(path: str | Path) -> TaskInput:
@@ -16,9 +28,47 @@ def load_task(path: str | Path) -> TaskInput:
     return task
 
 
+def redact_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: REDACTED if key in _SECRET_ARG_KEYS else redact_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_value(item) for item in value]
+    return value
+
+
+def redact_tool_call(call: ToolCallRecord) -> ToolCallRecord:
+    if call.risk_class != RiskClass.SECRETS:
+        return call
+    return call.model_copy(
+        update={
+            "arguments": redact_value(call.arguments),
+            "result": redact_value(call.result),
+        }
+    )
+
+
+def redact_trace(trace: AgentTrace) -> AgentTrace:
+    steps: list[StepRecord] = []
+    for step in trace.steps:
+        steps.append(
+            step.model_copy(
+                update={
+                    "tool_calls": [redact_tool_call(call) for call in step.tool_calls]
+                }
+            )
+        )
+    return trace.model_copy(update={"steps": steps})
+
+
 def write_run_outputs(result: RunResult, out_dir: str | Path) -> dict[str, Path]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+
+    primary = redact_trace(result.primary)
+    shadow = redact_trace(result.shadow)
 
     paths = {
         "primary_trace": out / "primary.trace.json",
@@ -27,11 +77,11 @@ def write_run_outputs(result: RunResult, out_dir: str | Path) -> dict[str, Path]
         "report_md": out / "report.md",
     }
     paths["primary_trace"].write_text(
-        result.primary.model_dump_json(indent=2),
+        primary.model_dump_json(indent=2),
         encoding="utf-8",
     )
     paths["shadow_trace"].write_text(
-        result.shadow.model_dump_json(indent=2),
+        shadow.model_dump_json(indent=2),
         encoding="utf-8",
     )
     paths["report_json"].write_text(
@@ -45,10 +95,7 @@ def write_run_outputs(result: RunResult, out_dir: str | Path) -> dict[str, Path]
 
     jsonl = out / "combined.trace.jsonl"
     with jsonl.open("w", encoding="utf-8") as handle:
-        for role, trace in (
-            ("primary", result.primary),
-            ("shadow", result.shadow),
-        ):
+        for role, trace in (("primary", primary), ("shadow", shadow)):
             for step in trace.steps:
                 handle.write(
                     json.dumps(

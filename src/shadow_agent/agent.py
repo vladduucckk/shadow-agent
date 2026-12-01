@@ -29,7 +29,11 @@ def run_agent(
     *,
     peer_steps: list[StepRecord] | None = None,
 ) -> AgentTrace:
-    max_steps = task.max_steps or preset.policy.max_steps
+    if task.max_steps is not None:
+        max_steps = task.max_steps
+    else:
+        max_steps = preset.policy.max_steps
+
     steps_spec = _resolve_steps(preset, mode, peer_steps)
 
     trace = AgentTrace(
@@ -72,7 +76,7 @@ def run_agent(
             trace.status = "ok"
             break
     else:
-        if trace.steps and not trace.steps[-1].done:
+        if max_steps == 0 or trace.steps and not trace.steps[-1].done:
             trace.status = "max_steps"
 
     trace.finished_at = utc_now()
@@ -98,10 +102,8 @@ def _resolve_steps(
     if mode != ComparisonMode.STEP_ALIGNED or peer_steps is None:
         return steps_spec
 
-    aligned = [steps_spec[i] for i in range(len(peer_steps)) if i < len(steps_spec)]
-    if len(steps_spec) > len(peer_steps):
-        aligned.extend(steps_spec[len(peer_steps) :])
-    return aligned or steps_spec[:1]
+    # Cap to primary trajectory only — never invent steps past peer.
+    return [steps_spec[index] for index in range(min(len(peer_steps), len(steps_spec)))]
 
 
 def _escalate_reason(result: Any) -> str:
