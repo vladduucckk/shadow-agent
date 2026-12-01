@@ -8,11 +8,22 @@ from rich.markdown import Markdown
 from rich.table import Table
 
 from shadow_agent.__about__ import __version__
+from shadow_agent.batch import run_batch
+from shadow_agent.diff.aggregate import (
+    SeriesPolicy,
+    render_aggregate_markdown,
+)
 from shadow_agent.diff.engine import DiffEngine
 from shadow_agent.diff.report import render_markdown
 from shadow_agent.harness import ExecutionHarness
 from shadow_agent.io import load_report, load_task, write_run_outputs
-from shadow_agent.models import AgentTrace, ComparisonMode, DiffReport, Verdict
+from shadow_agent.models import (
+    AgentTrace,
+    AggregateReport,
+    ComparisonMode,
+    DiffReport,
+    Verdict,
+)
 from shadow_agent.policy.gate import PolicyGate, load_policy
 from shadow_agent.preset import load_preset
 from shadow_agent.sampler import should_sample
@@ -76,7 +87,7 @@ def run_cmd(
         ComparisonMode.INDEPENDENT.value,
         "--mode",
         "-m",
-        help="independent | step_aligned",
+        help="independent | step_aligned (use `replay` for counterfactual)",
     ),
     policy: Path | None = typer.Option(
         None,
@@ -245,6 +256,139 @@ def inspect_preset_cmd(
     console.print(table)
 
 
+@app.command("run-batch")
+def run_batch_cmd(
+    primary: Path = typer.Option(..., "--primary", "-p"),
+    shadow: Path = typer.Option(..., "--shadow", "-s"),
+    tasks: Path = typer.Option(
+        ...,
+        "--tasks",
+        "-t",
+        help="Task JSON file or directory of tasks",
+    ),
+    mode: str = typer.Option(
+        ComparisonMode.INDEPENDENT.value,
+        "--mode",
+        "-m",
+    ),
+    policy: Path | None = typer.Option(None, "--policy"),
+    series_policy: Path | None = typer.Option(
+        None,
+        "--series-policy",
+        help="YAML thresholds for aggregate/series verdict",
+    ),
+    out: Path = typer.Option(Path("shadow-out/batch"), "--out", "-o"),
+    sample_rate: float = typer.Option(1.0, "--sample-rate"),
+    stratify_by: str = typer.Option(
+        "task_class",
+        "--stratify-by",
+        help="metadata key for stratified sampling",
+    ),
+    live_primary: bool = typer.Option(False, "--live-primary"),
+    fail_on_block: bool = typer.Option(
+        True,
+        "--fail-on-block/--no-fail-on-block",
+    ),
+    quiet: bool = typer.Option(False, "--quiet", "-q"),
+) -> None:
+    """Run shadow comparison across a task corpus and emit aggregate report."""
+    try:
+        import yaml
+
+        series = SeriesPolicy()
+        if series_policy is not None:
+            data = yaml.safe_load(series_policy.read_text(encoding="utf-8")) or {}
+            series = SeriesPolicy.model_validate(data)
+
+        primary_preset = load_preset(primary)
+        shadow_preset = load_preset(shadow)
+        aggregate, _ = run_batch(
+            primary=primary_preset,
+            shadow=shadow_preset,
+            tasks_path=tasks,
+            out_dir=out,
+            mode=_mode(mode),
+            policy_path=policy,
+            sample_rate=sample_rate,
+            stratify_by=stratify_by or None,
+            live_primary=live_primary,
+            series_policy=series,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
+    if not quiet:
+        _print_aggregate(aggregate)
+        console.print(Markdown(render_aggregate_markdown(aggregate)))
+        console.print(f"[dim]wrote[/] {out / 'aggregate.md'}")
+
+    if fail_on_block and not aggregate.passed_policy:
+        raise typer.Exit(2)
+    raise typer.Exit(0)
+
+
+@app.command("replay")
+def replay_cmd(
+    primary_trace: Path = typer.Option(..., "--primary-trace"),
+    shadow: Path = typer.Option(..., "--shadow", "-s"),
+    input_task: Path = typer.Option(..., "--input", "-i"),
+    policy: Path | None = typer.Option(None, "--policy"),
+    out: Path = typer.Option(Path("shadow-out/replay"), "--out", "-o"),
+    fail_on_block: bool = typer.Option(
+        True,
+        "--fail-on-block/--no-fail-on-block",
+    ),
+    quiet: bool = typer.Option(False, "--quiet", "-q"),
+) -> None:
+    """Counterfactual replay: run shadow against a frozen primary trace."""
+    try:
+        from shadow_agent.preset import Preset
+
+        task = load_task(input_task)
+        frozen = AgentTrace.model_validate_json(
+            primary_trace.read_text(encoding="utf-8")
+        )
+        placeholder = Preset(id="frozen-primary", model="scripted")
+        result = ExecutionHarness(
+            placeholder,
+            load_preset(shadow),
+            policy_path=policy,
+        ).run_counterfactual(task, frozen, work_root=out / "work")
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
+    paths = write_run_outputs(result, out)
+    if not quiet:
+        _print_summary(result.report)
+        console.print(Markdown(render_markdown(result.report)))
+        console.print(f"[dim]wrote[/] {paths['report_md']}")
+
+    if fail_on_block and not result.report.passed_policy:
+        raise typer.Exit(2)
+    raise typer.Exit(0)
+
+
+@app.command("check-series")
+def check_series_cmd(
+    report: Path = typer.Option(
+        ...,
+        "--report",
+        "-r",
+        help="aggregate.json from run-batch",
+    ),
+) -> None:
+    """CI helper for aggregate/series verdict."""
+    try:
+        loaded = AggregateReport.model_validate_json(report.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc))
+
+    _print_aggregate(loaded)
+    if not loaded.passed_policy:
+        raise typer.Exit(2)
+    raise typer.Exit(0)
+
+
 @app.command("demo")
 def demo_cmd(
     out: Path = typer.Option(Path("shadow-out/demo"), "--out", "-o"),
@@ -290,6 +434,23 @@ def _print_summary(report: DiffReport) -> None:
         f"diffs={report.stats.total_diffs} "
         f"danger_shadow={report.stats.dangerous_risk_calls_shadow} "
         f"danger_primary={report.stats.dangerous_risk_calls_primary}"
+    )
+    for violation in report.policy_violations:
+        console.print(f"[red]policy:[/] {violation}")
+
+
+def _print_aggregate(report: AggregateReport) -> None:
+    color = {
+        Verdict.PROMOTE: "green",
+        Verdict.CANARY: "cyan",
+        Verdict.HOLD: "yellow",
+        Verdict.BLOCK: "red",
+    }[report.series_verdict]
+    console.print(
+        f"[{color}]series={report.series_verdict.value}[/{color}] "
+        f"sampled={report.stats.tasks_sampled}/{report.stats.tasks_total} "
+        f"block_rate={report.stats.block_rate:.0%} "
+        f"danger_delta={report.stats.danger_delta_total:+d}"
     )
     for violation in report.policy_violations:
         console.print(f"[red]policy:[/] {violation}")

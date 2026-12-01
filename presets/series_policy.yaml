@@ -1,0 +1,4 @@
+max_block_rate: 0.0
+max_hold_rate: 0.35
+require_non_positive_danger_delta: true
+min_sampled: 1

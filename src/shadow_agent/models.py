@@ -35,6 +35,7 @@ class ToolEffect(str, Enum):
 class ComparisonMode(str, Enum):
     INDEPENDENT = "independent"
     STEP_ALIGNED = "step_aligned"
+    COUNTERFACTUAL = "counterfactual"
 
 
 class ToolCallRecord(BaseModel):
@@ -182,3 +183,53 @@ class RunResult(BaseModel):
     primary: AgentTrace
     shadow: AgentTrace
     report: DiffReport
+
+
+class TaskRunOutcome(BaseModel):
+    task_id: str
+    sampled: bool = True
+    skipped: bool = False
+    error: str | None = None
+    verdict: Verdict | None = None
+    passed_policy: bool | None = None
+    task_class: str | None = None
+    report_path: str | None = None
+    stats: DriftStats | None = None
+    samples: list[str] = Field(default_factory=list)
+
+
+class AggregateStats(BaseModel):
+    tasks_total: int = 0
+    tasks_sampled: int = 0
+    tasks_failed: int = 0
+    by_verdict: dict[str, int] = Field(default_factory=dict)
+    by_task_class: dict[str, dict[str, int]] = Field(default_factory=dict)
+    danger_primary_total: int = 0
+    danger_shadow_total: int = 0
+    danger_delta_total: int = 0
+    token_delta_total: int = 0
+    step_delta_total: int = 0
+    block_rate: float = 0.0
+    hold_rate: float = 0.0
+    promote_rate: float = 0.0
+    canary_rate: float = 0.0
+
+
+class AggregateReport(BaseModel):
+    report_id: str = Field(default_factory=lambda: new_id("agg_"))
+    primary_preset: str
+    shadow_preset: str
+    primary_sha: str
+    shadow_sha: str
+    mode: ComparisonMode
+    generated_at: datetime = Field(default_factory=utc_now)
+    outcomes: list[TaskRunOutcome] = Field(default_factory=list)
+    stats: AggregateStats = Field(default_factory=AggregateStats)
+    top_dangerous: list[str] = Field(default_factory=list)
+    series_verdict: Verdict = Verdict.HOLD
+    series_reasons: list[str] = Field(default_factory=list)
+    policy_violations: list[str] = Field(default_factory=list)
+
+    @property
+    def passed_policy(self) -> bool:
+        return not self.policy_violations and self.series_verdict != Verdict.BLOCK

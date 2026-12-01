@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "shadow-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Compare two agent presets on the same task stream — primary acts, shadow dry-runs, you get a behavioral drift report."
 readme = "README.md"
 license = "MIT"

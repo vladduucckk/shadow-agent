@@ -43,3 +43,25 @@ jobs:
           code=$?
           set -e
           test "$code" -eq 2
+      - name: Batch series gate (aligned must pass)
+        run: |
+          shadow run-batch \
+            --primary presets/coding_v1_safe.yaml \
+            --shadow presets/coding_v2_aligned.yaml \
+            --tasks demos/tasks \
+            --policy presets/policy.yaml \
+            --series-policy presets/series_policy.yaml \
+            --out shadow-out/ci-batch \
+            --quiet
+          shadow check-series --report shadow-out/ci-batch/aggregate.json
+      - name: Mock LLM path (no API key)
+        run: |
+          shadow run \
+            --primary presets/coding_v1_safe.yaml \
+            --shadow presets/coding_v2_mock_llm.yaml \
+            --input demos/tasks/fix_add.json \
+            --policy presets/policy.yaml \
+            --out shadow-out/ci-mock-llm \
+            --quiet
+          shadow check-policy --report shadow-out/ci-mock-llm/report.json
+

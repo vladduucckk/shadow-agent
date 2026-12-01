@@ -29,6 +29,7 @@ class AgentPolicy(BaseModel):
     allow_secrets_write: bool = False
     allow_force_push: bool = False
     max_steps: int = 12
+    temperature: float = 0.0
 
 
 class Preset(BaseModel):

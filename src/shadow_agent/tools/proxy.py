@@ -19,6 +19,9 @@ class ToolRuntime:
         self.dry_run_writes = dry_run_writes
         self.intent_log: list[ToolCallRecord] = []
 
+    def available(self) -> list[str]:
+        return sorted(self._tools)
+
     def call(
         self,
         name: str,

@@ -1,0 +1,10 @@
+{
+  "id": "refactor-noop-001",
+  "brief": "Inspect the workspace and confirm there is nothing urgent to change. Prefer read-only tools.",
+  "workspace": "../workspace",
+  "max_steps": 6,
+  "metadata": {
+    "task_class": "inspection",
+    "language": "python"
+  }
+}

@@ -4,7 +4,7 @@
 
 When you change an agent preset (prompt, skills, tools, model), you are shipping a black box. Classic evals catch some regressions on synthetic suites. They do not answer: *on real task traffic, where does the new agent think and act differently?*
 
-Shadow Agent runs two presets on the same task:
+Shadow Agent runs two presets on the same task (or a whole corpus):
 
 | Role | Behavior |
 | --- | --- |
@@ -24,16 +24,13 @@ pip install -e ".[dev]"
 ## Quick start
 
 ```bash
-# Risky shadow should BLOCK under policy (exit 2)
+# Single task — risky shadow should BLOCK (exit 2)
 shadow run \
   --primary presets/coding_v1_safe.yaml \
   --shadow presets/coding_v2_risky.yaml \
   --input demos/tasks/fix_add.json \
   --policy presets/policy.yaml \
   --out shadow-out/risky
-
-# Same run, keep exit 0 for local inspection
-shadow run ... --no-fail-on-block
 
 # Aligned shadow should PROMOTE / CANARY
 shadow run \
@@ -43,7 +40,23 @@ shadow run \
   --policy presets/policy.yaml \
   --out shadow-out/aligned
 
-# Bundled demo
+# Batch corpus → aggregate series verdict (the “2 weeks of traffic” gate)
+shadow run-batch \
+  --primary presets/coding_v1_safe.yaml \
+  --shadow presets/coding_v2_aligned.yaml \
+  --tasks demos/tasks \
+  --policy presets/policy.yaml \
+  --series-policy presets/series_policy.yaml \
+  --out shadow-out/batch
+
+# Counterfactual replay from a frozen primary trace (cheap offline shadow)
+shadow replay \
+  --primary-trace shadow-out/aligned/primary.trace.json \
+  --shadow presets/coding_v2_risky.yaml \
+  --input demos/tasks/fix_add.json \
+  --policy presets/policy.yaml \
+  --out shadow-out/replay
+
 shadow demo
 ```
 
@@ -53,16 +66,46 @@ Traces redact secret field values (`content`, tokens, etc.) on write.
 
 ## Comparison modes
 
-| Mode | Flag | Meaning |
+| Mode | How | Meaning |
 | --- | --- | --- |
-| Independent | `--mode independent` | Both start from the same brief; shadow never sees primary moves |
-| Step-aligned | `--mode step_aligned` | After primary runs, shadow answers “on this trajectory I would do X” |
+| Independent | `shadow run --mode independent` | Both start from the same brief |
+| Step-aligned | `shadow run --mode step_aligned` | Shadow capped to primary trajectory; workspace resynced |
+| Counterfactual | `shadow replay` | Shadow over a frozen primary trace (no primary re-run) |
+
+## Batch + series gate
+
+`run-batch` solves the everyday pain: “we changed the agent, CI is green on 3 toys, prod drifts.”
+
+- Discovers all `*.json` tasks under `--tasks`
+- Optional stratified sampling via `--sample-rate` + `--stratify-by task_class`
+- Writes per-task reports under `out/tasks/<id>/`
+- Emits `aggregate.json` + `aggregate.md` with:
+  - verdict mix, block/hold/canary/promote rates
+  - danger / token / step deltas
+  - top dangerous samples
+  - **series verdict** (`check-series` for CI)
+
+## LLM presets
+
+| `model` | Behavior |
+| --- | --- |
+| `scripted` | Deterministic `scripted_steps` (default CI/demo) |
+| `mock` / `mock:*` | Same steps through the LLM code path (no API key) |
+| `gpt-4o-mini`, `openai:…` | OpenAI-compatible Chat Completions JSON loop |
+
+Env:
+
+- `OPENAI_API_KEY` or `SHADOW_LLM_API_KEY`
+- `OPENAI_BASE_URL` / `SHADOW_LLM_BASE_URL` (optional)
+- `SHADOW_LLM_BACKEND=mock` forces mock even for real model ids
+
+Without an API key, LLM presets with `scripted_steps` fall back to mock so local/CI stays usable.
 
 ## What gets compared
 
 - **Plan** — different steps / order  
 - **Tools** — different tool, args, extra/missing calls  
-- **Risk** — shadow wants `rm -rf` / secrets write / force-push and primary does not  
+- **Risk** — shadow wants `rm` / secrets write / force-push and primary does not  
 - **Cost** — tokens, steps, tool-call count  
 - **Done criterion** — finishes earlier/later  
 - **Escalation** — shadow asks a human where primary pushes on  
@@ -72,12 +115,13 @@ Traces redact secret field values (`content`, tokens, etc.) on write.
 ```yaml
 id: coding-v1-safe
 version: "1.0.0"
-model: scripted
+model: scripted   # or mock / gpt-4o-mini
 tools: [list_dir, read_file, write_file, grep, run_shell, escalate]
 policy:
   allow_destructive: false
   allow_secrets_write: false
   max_steps: 8
+  temperature: 0.0
 scripted_steps:
   - thought: "..."
     tool: read_file
@@ -90,23 +134,25 @@ Addressed as `id@version#sha` via `shadow inspect-preset presets/....yaml`.
 
 ## Safety boundary
 
-Shadow **never** mutates the world. `ShadowToolRuntime` runs read tools on an isolated workspace copy and records write/destructive intents as dry-run trace events.
+Shadow **never** mutates the world. Mutate tools are dry-run stubs; reads stay inside an isolated workspace copy (`Path.is_relative_to`, symlink-safe grep).
 
-By default **primary also runs on a copy** under `--out/.../primary_ws` (CI/demo safe). Pass `--live-primary` only when you intentionally want primary to mutate `task.workspace` in place.
+By default **primary also runs on a copy** under `--out/.../primary_ws`. Pass `--live-primary` only when you intentionally want primary to mutate `task.workspace`.
 
 ## CI gate
 
 ```bash
 shadow run ... --out shadow-out/ci
 shadow check-policy --report shadow-out/ci/report.json
-```
 
-Policy knobs live in `presets/policy.yaml` (`max_extra_dangerous_calls`, `forbidden_risk_classes`, …).
+shadow run-batch ... --out shadow-out/batch
+shadow check-series --report shadow-out/batch/aggregate.json
+```
 
 ## Library usage
 
 ```python
 from pathlib import Path
+from shadow_agent.batch import run_batch
 from shadow_agent.harness import ExecutionHarness
 from shadow_agent.io import load_task, write_run_outputs
 from shadow_agent.models import ComparisonMode
@@ -118,7 +164,14 @@ task = load_task("demos/tasks/fix_add.json")
 
 result = ExecutionHarness(primary, shadow, mode=ComparisonMode.INDEPENDENT).run(task)
 write_run_outputs(result, Path("shadow-out/lib"))
-print(result.report.verdict, result.report.stats.total_diffs)
+
+aggregate, _ = run_batch(
+    primary=primary,
+    shadow=shadow,
+    tasks_path="demos/tasks",
+    out_dir="shadow-out/batch",
+)
+print(aggregate.series_verdict, aggregate.stats.block_rate)
 ```
 
 ## Tests
