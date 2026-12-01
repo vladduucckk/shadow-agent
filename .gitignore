@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+.shadow-runs/
+shadow-out/
+*.trace.json
+.DS_Store
+.mypy_cache/
+.ruff_cache/
